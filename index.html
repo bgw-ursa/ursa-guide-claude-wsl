@@ -231,6 +231,7 @@ For an interactive local workflow on Windows with both a dedicated low-privilege
 >
 > - Install [Claude Desktop](https://claude.ai/download) on Windows. This guide doesn't cover installing it.
 > - **IT:** confirm your Claude seat includes Claude Code, and enable WSL sessions in Claude Desktop. Desktop turns WSL sessions off by default on organization-managed devices; IT turns them on by setting the `disableWslSessions` value under `HKLM\SOFTWARE\Policies\Claude` to `false` (Claude Desktop v1.19367.0 or later).
+> - **The forge gateway's secrets:** the Snowflake private key, a file named `aws_test_compass_snowflake_key.pem`, and the Ursa Studio REST API token. Step 10 copies in the key and asks for the token.
 > - **Your Git name and email,** for the commits made in `{{REPO}}`. Use the email on your GitHub account, so commits link to you. Write down the exact values; Step 2 asks for them, and they shouldn't be guessed, for example a name from an email address.
 >
 > Claude Desktop runs its Claude Code sessions inside WSL as WSL's default user. Step 8 makes that the restricted `claude` user, and Step 11 confirms it.
@@ -1032,6 +1033,13 @@ cd ~/git/{{REPO}}
 npm install
 ```
 
+new-forge-helpers needs its own packages for the forge gateway, such as `@aws-sdk/client-s3`. Without them the gateway stops with `Cannot find module`:
+
+```bash title="WSL — your normal user"
+cd ~/git/new-forge-helpers
+npm install
+```
+
 ### Install Playwright for app screenshots
 
 Claude checks Compass apps by taking screenshots in a headless Chromium browser. Playwright, the browser-automation library the project uses, is already in `node_modules` from `npm install`. Chromium needs two more things:
@@ -1173,6 +1181,84 @@ Save and exit, then make the file readable only by you:
 chmod 600 ~/.aws/credentials
 ```
 
+### Configure the forge gateway
+
+new-forge-helpers' forge gateway runs as you and holds two secrets: the Snowflake private key and the Ursa Studio REST API token. `claude` reaches Snowflake and Ursa Studio only through the gateway, so it must never be able to read either one. Your home folder is `751`, which lets `claude` open any world-readable file in it whose name it knows. So the gateway's folder is made `700`, and both secret files `600`.
+
+Create the folder and the config file. If the config doesn't exist yet, this copies it from the repository's `config.example.json`:
+
+```bash title="WSL — your normal user"
+mkdir -p ~/.config/forge-gateway && chmod 700 ~/.config/forge-gateway
+[ -f ~/.config/forge-gateway/config.json ] || (umask 077 && cp ~/git/new-forge-helpers/config.example.json ~/.config/forge-gateway/config.json)
+chmod 600 ~/.config/forge-gateway/config.json
+```
+
+Copy in the Snowflake private key as a file. Pasting a multi-line key into the terminal proved unreliable. On Windows, keep it in a transfer folder in your profile, `%USERPROFILE%\wsl-transfer`. Only you, SYSTEM and Administrators can read a folder there, and OneDrive doesn't manage it. Create the folder, then open it in File Explorer and put `aws_test_compass_snowflake_key.pem` in it:
+
+```powershell title="PowerShell"
+New-Item -ItemType Directory -Force "$env:USERPROFILE\wsl-transfer" | Out-Null
+explorer "$env:USERPROFILE\wsl-transfer"
+```
+
+> [!NOTE]
+> new-forge-helpers' `config.example.json` names the key `aws_test_private_key.pem`. Either name works, because the config's `privateKeyPath` is set to wherever the key is. This guide uses `aws_test_compass_snowflake_key.pem`.
+
+Copy it into your `~/.ssh` folder in WSL over SSH. This uses the `wsl` host entry from Step 9:
+
+```powershell title="PowerShell"
+scp "$env:USERPROFILE\wsl-transfer\aws_test_compass_snowflake_key.pem" wsl:~/.ssh/aws_test_compass_snowflake_key.pem
+```
+
+Make the key readable only by you, and remove Windows line endings and a byte-order mark, if there is one:
+
+```bash title="WSL — your normal user"
+chmod 600 ~/.ssh/aws_test_compass_snowflake_key.pem && sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' ~/.ssh/aws_test_compass_snowflake_key.pem
+```
+
+Check it. Expect the `-----BEGIN … PRIVATE KEY-----` line, then `600`, then `key OK`. If `openssl` reports an error instead, the key has a passphrase or isn't a valid key:
+
+```bash title="WSL — your normal user"
+head -1 ~/.ssh/aws_test_compass_snowflake_key.pem; stat -c '%a' ~/.ssh/aws_test_compass_snowflake_key.pem; openssl pkey -in ~/.ssh/aws_test_compass_snowflake_key.pem -noout -passin pass: && echo "key OK"
+```
+
+Then delete the Windows copy:
+
+```powershell title="PowerShell"
+Remove-Item "$env:USERPROFILE\wsl-transfer\aws_test_compass_snowflake_key.pem"
+```
+
+Fill in the config's three placeholders: the path to `{{REPO}}`, the key's path, and the token. The block asks for the token, which shows on screen as you paste it so you can check it. The token is passed to Python through an environment variable, not on the command line, because other users, `claude` included, can see command lines with `ps`:
+
+```bash title="WSL — your normal user"
+{
+  read -rp "Ursa Studio REST API token: " FG_TOKEN
+  FG_TOKEN="$FG_TOKEN" python3 -I - ~/.config/forge-gateway/config.json ~/git/{{REPO}} ~/.ssh/aws_test_compass_snowflake_key.pem <<'PY'
+import json, os, sys, tempfile
+path, new_forge, key = sys.argv[1:4]
+with open(path) as f:
+    cfg = json.load(f)
+cfg["newForgeRoot"] = new_forge
+cfg.setdefault("snowflake", {})["privateKeyPath"] = key
+cfg.setdefault("ursaStudio", {})["ursaRestApiToken"] = os.environ["FG_TOKEN"]
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+with os.fdopen(fd, "w") as f:
+    json.dump(cfg, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+os.replace(tmp, path)
+print("Updated newForgeRoot, snowflake.privateKeyPath and ursaStudio.ursaRestApiToken")
+PY
+  unset FG_TOKEN
+}
+```
+
+Python's `json` module writes the values, so a token containing quotes or backslashes can't break the file. The new file replaces the old one in a single step, and it's private from the start.
+
+Check the result. Expect the `{{REPO}}` path, the key's path, then the token's length and last 4 characters:
+
+```bash title="WSL — your normal user"
+python3 -I -c 'import json,os; c=json.load(open(os.path.expanduser("~/.config/forge-gateway/config.json"))); t=c["ursaStudio"]["ursaRestApiToken"]; print(c["newForgeRoot"]); print(c["snowflake"]["privateKeyPath"]); print(len(t), "characters, ending in", t[-4:])'
+```
+
 ---
 id: step11
 nav: 11. Verify Claude Desktop
@@ -1263,16 +1349,16 @@ cc
 
 Copy files over SSH as your normal user, through the `wsl` host entry from Step 9. Files you copy this way belong to you, and `claude` can't read them unless they're in a repository you share with it. WSL must be running, as for VS Code.
 
-Make a transfer folder in your home, once:
+Make a transfer folder in your home, once. `-m 700` makes it private to you, so `claude` can't open it:
 
 ```bash title="WSL — your normal user"
-mkdir -p ~/transfer
+mkdir -m 700 ~/transfer
 ```
 
 Then use either of these:
 
 - **VS Code (Remote - SSH):** drag files from Windows File Explorer into VS Code's Explorer view to upload them. To copy a file to Windows, right-click it in VS Code's Explorer view and choose **Download…**.
-- **PowerShell:** `scp <Windows path> wsl:~/transfer/` copies to WSL, and `scp wsl:~/transfer/<file name> <Windows folder>` copies to Windows. For example, `scp wsl:~/transfer/notes.txt "$env:USERPROFILE\Downloads\"`.
+- **PowerShell:** `scp <Windows path> wsl:~/transfer/` copies to WSL, and `scp wsl:~/transfer/<file name> <Windows folder>` copies to Windows. On Windows, use the transfer folder in your profile, `%USERPROFILE%\wsl-transfer`, which Step 10 creates. For example, `scp wsl:~/transfer/notes.txt "$env:USERPROFILE\wsl-transfer\"`.
 
 > [!WARNING]
 > Don't use the `\\wsl.localhost\` path in Windows File Explorer to transfer files. Windows reaches WSL files there as WSL's default user, which is `claude` after Step 8: it can't open your home directory, and anything it copies in belongs to `claude`, so the agent can read it.

@@ -250,7 +250,7 @@ Leave the Ubuntu terminal open. You're signed in as your normal user, which is t
 id: step2
 nav: 2. Prepare Windows
 step: 2
-title: Create the VS Code key and download the script
+title: Create the VS Code key, stage the Snowflake key, and download the script
 lead: Open a normal **PowerShell** window, not as Administrator.
 ---
 
@@ -270,6 +270,26 @@ Get-Content "$env:USERPROFILE\.ssh\wsl-vscode.pub"
 ```
 
 It's one line that starts with `ssh-ed25519`. Leave this window open: the WSL script asks you to paste that line in Step 3.
+
+### Put the Snowflake key in the transfer folder
+
+Files you move into WSL go through one folder in your Windows profile, `%USERPROFILE%\wsl-transfer`. Only you, SYSTEM and Administrators can read a folder there, and OneDrive doesn't manage it. Create it, then open it in File Explorer and put the Snowflake private key in it, named `aws_test_compass_snowflake_key.pem`:
+
+```powershell title="PowerShell"
+New-Item -ItemType Directory -Force "$env:USERPROFILE\wsl-transfer" | Out-Null
+explorer "$env:USERPROFILE\wsl-transfer"
+```
+
+Check the exact name, since File Explorer may hide the extension. Expect `aws_test_compass_snowflake_key.pem`:
+
+```powershell title="PowerShell"
+Get-ChildItem "$env:USERPROFILE\wsl-transfer" | Select-Object Name, Length
+```
+
+The script copies the key into WSL in Step 3, then tells you to delete this copy.
+
+> [!NOTE]
+> new-forge-helpers' `config.example.json` names the key `aws_test_private_key.pem`. Either name works, because the script sets the config's `privateKeyPath` to wherever the key is. To use another name, edit `GATEWAY_KEY_NAME` at the top of `setup-wsl.sh`.
 
 ### Download the script
 
@@ -303,7 +323,7 @@ GITHUB_USER={{GITHUB_USER}} bash ~/setup-wsl.sh
 
 The value in front of `bash` comes from **Customize this guide**. It applies to this one run.
 
-The script stops five times for your input:
+The script stops six times for your input:
 
 1. **Your Ubuntu password,** once, for `sudo`.
 2. **GitHub,** if GitHub doesn't accept the new SSH key yet. The script prints the key, copies it to your Windows clipboard, and waits. In a browser, signed in as `{{GITHUB_USER}}`:
@@ -313,7 +333,12 @@ The script stops five times for your input:
    Then press **Enter**. The script tests the connection again, then clones the three repositories. If a fork is missing, or your account can't read [ursahealth/new-forge-helpers](https://github.com/ursahealth/new-forge-helpers), it says which one and waits for **Enter** again.
 3. **Git name and email,** for commits in `{{REPO}}`. Type them exactly as gathered in Appendix A. On a re-run, the script keeps the values already set and doesn't ask. The script writes them into `{{REPO}}`'s own `.git/config`, so commits by `claude` carry your name too, and Claude Code marks them with a `Co-Authored-By: Claude` line.
 4. **VS Code key:** paste the `ssh-ed25519` line from Step 2. The script adds it to your `~/.ssh/authorized_keys`. Leave it blank to skip; the script then tells you how to add it later.
-5. **AWS keys:** paste the access key ID, then the secret access key. The secret stays hidden while you paste. Afterward the script shows only its length and last 4 characters. If either value has the wrong format, it asks again. Leave the key ID blank to skip AWS for now.
+5. **AWS keys:** paste the access key ID, then the secret access key. Both show on screen as you paste, so you can check them. Afterward the script confirms the secret's length and last 4 characters. If either value has the wrong format, it asks again. Leave the key ID blank to skip AWS for now.
+6. **Forge gateway secrets,** for new-forge-helpers:
+   1. **Snowflake private key:** no typing needed if it's in `%USERPROFILE%\wsl-transfer` from Step 2. The script copies it to `~/.ssh/aws_test_compass_snowflake_key.pem`, makes it readable only by you, and checks that it's a valid key without a passphrase. Then it prints the PowerShell command to delete the Windows copy; run it. If the key isn't there or isn't valid, the script says so and waits: fix it, then press **Enter**, or type `s` to skip.
+   2. **Ursa Studio REST API token:** paste it at the prompt. Afterward the script confirms its length and last 4 characters.
+
+   The script writes the key's path and the token into `~/.config/forge-gateway/config.json`, which it makes readable only by you, so `claude` can't read them. Skipped values can be added later with `--only 10`. After the restart in Step 4, WSL can't see the Windows folder, so the script then shows the `scp` command that copies the key in instead.
 
 Everything else runs on its own. When it's done, the script prints the remaining manual steps, which are Steps 4 to 7 below.
 
@@ -329,7 +354,7 @@ Everything else runs on its own. When it's done, the script prints the remaining
 | 7 | Installs the sandbox tools and the managed settings |
 | 8 | Writes `/etc/wsl.conf`, which takes effect after the restart in Step 4 |
 | 9 | Sets up the SSH server for VS Code, and authorizes the VS Code key |
-| 10 | Installs Node.js system-wide (so `claude` has it too), the npm packages, Playwright's headless Chromium and the Python environment with SQLMesh and DuckDB for `{{REPO}}`, and your AWS credentials |
+| 10 | Installs Node.js system-wide (so `claude` has it too), the npm packages, Playwright's headless Chromium and the Python environment with SQLMesh and DuckDB for `{{REPO}}`, your AWS credentials, and the forge gateway's config with its secrets |
 
 ### Settings
 
@@ -337,6 +362,7 @@ Everything else runs on its own. When it's done, the script prints the remaining
 |---|---|---|
 | `GITHUB_USER` | None; the script asks for it | Put it in front of the command, as above |
 | `SQUID_MODE` | `open`: `claude` can reach any domain through the proxy | Put `SQUID_MODE=allowlist` in front of the command to allow only the domains in `/etc/squid/allowed-domains.txt` |
+| Snowflake key file name | `aws_test_compass_snowflake_key.pem` | Edit `GATEWAY_KEY_NAME` at the top of `setup-wsl.sh` |
 | Node.js, SQLMesh and DuckDB versions | The versions in the full guide | Edit the settings block at the top of `setup-wsl.sh` |
 | Repositories and `claude`'s access to each | The three above | Edit `REPOS` at the top of `setup-wsl.sh`, then run it with `--only 2` to clone new ones and `--only 4` to apply access |
 
@@ -358,6 +384,21 @@ The script skips the earlier steps and runs the failed step and every step after
 
 To run a single step only, use `--only` instead, for example `--only 6`. If you're not sure which step failed, run the command without `--from`: every step checks what's already done and skips it, so a full re-run is also safe, just slower.
 
+### Get an updated script after the restart
+
+After Step 4's restart, WSL can no longer see your Windows drives, so the Step 3 copy block can't fetch a newer `setup-wsl.sh`. Without a fresh copy, `--from` and `--only` rerun the old script. To replace it, download the new `setup-wsl.sh` into your Windows **Downloads** folder as in Step 2, then copy it over SSH. This needs the `wsl` host entry from Step 5, and WSL must be running:
+
+```powershell title="PowerShell"
+scp "$env:USERPROFILE\Downloads\setup-wsl.sh" wsl:~/
+```
+
+Then remove any Windows line endings, and check that the new copy is in place. The check prints `2` or more for the current script; `0` means the old copy is still there:
+
+```bash title="WSL — your normal user"
+sed -i 's/\r$//' ~/setup-wsl.sh
+grep -c NODE_MAJOR ~/setup-wsl.sh
+```
+
 ---
 id: step4
 nav: 4. Restart WSL
@@ -365,6 +406,8 @@ step: 4
 title: Restart WSL
 lead: The new `/etc/wsl.conf` only takes effect after WSL restarts.
 ---
+
+Do this only after the script printed **Done with the automated part**. If it stopped with an error, fix it and run it again first (see **If the script stops with an error** in Step 3). Otherwise Step 8 hasn't written the new settings, and the restart changes nothing.
 
 Exit WSL to return to PowerShell:
 
@@ -378,26 +421,35 @@ Shut WSL down:
 wsl --shutdown
 ```
 
-WSL now opens as `claude` by default, without access to your Windows drives.
+Closing the Ubuntu window isn't enough; only `wsl --shutdown` applies the new settings. It also stops any other WSL instances and disconnects VS Code.
 
-> [!NOTE]
-> **Only if the script said** "systemd isn't running yet": the SSH server for VS Code still needs setting up. Open WSL as your normal user:
->
-> ```powershell title="PowerShell"
-> wsl -u {{USERNAME}}
-> ```
->
-> Run the script again; it skips what's already done:
->
-> ```bash title="WSL — your normal user"
-> GITHUB_USER={{GITHUB_USER}} bash ~/setup-wsl.sh
-> ```
->
-> Then exit to PowerShell:
->
-> ```bash title="WSL — your normal user"
-> exit
-> ```
+Check that WSL now opens as `claude`. Open it:
+
+```powershell title="PowerShell"
+wsl
+```
+
+Then check the user. It should print `claude`:
+
+```bash title="WSL — as claude"
+whoami
+```
+
+From now on, WSL opens as `claude` by default, without access to your Windows drives.
+
+If it prints your own username instead, Step 8 didn't run. Exit, open WSL as yourself, and run Step 8, then repeat this step:
+
+```bash title="WSL — your normal user"
+exit
+```
+
+```powershell title="PowerShell"
+wsl -u {{USERNAME}}
+```
+
+```bash title="WSL — your normal user"
+GITHUB_USER={{GITHUB_USER}} bash ~/setup-wsl.sh --only 8
+```
 
 ---
 id: step5
@@ -546,6 +598,29 @@ The script leaves out these manual extras. They're in the [full guide](index.htm
 - **Snowflake Cortex Code (CoCo):** Appendix A of the full guide.
 - **Claude product names:** Appendix B of the full guide.
 
+### Run the setup script again
+
+You can run `setup-wsl.sh` again at any time, for example:
+- to finish the SSH server, if the script said "systemd isn't running yet";
+- to add a value you skipped at a prompt, such as the VS Code key, the AWS keys or the forge gateway's secrets;
+- to clone and set up a repository you added to `REPOS`.
+
+Every step checks what's already done and skips it, and values that are already set aren't asked for again, so a full run is safe, just slower.
+
+After Step 4, WSL opens as `claude`, so open it as your normal user first:
+
+```powershell title="PowerShell"
+wsl -u {{USERNAME}}
+```
+
+Then run the script:
+
+```bash title="WSL — your normal user"
+GITHUB_USER={{GITHUB_USER}} bash ~/setup-wsl.sh
+```
+
+To run only part of it, see **If the script stops with an error** in Step 3 for `--from` and `--only`. If you've downloaded a newer script, copy it in first; see **Get an updated script after the restart**, also in Step 3.
+
 ---
 id: appendix-values
 nav: "Appendix A: Setup values"
@@ -565,6 +640,8 @@ All the values you enter or choose during setup, roughly in the order you need t
 | GitHub username (personal Ursa account) | `{{GITHUB_USER}}` | **Web**: github.com account | Becomes `GITHUB_USER` |
 | Git name | `Jane Smith` | **You**: your name as you want it on commits | Gather it beforehand; the script asks for it in Step 3 and never guesses it, for example from your email |
 | Git email | The email on your GitHub account | **Web**: github.com, **Settings → Emails** | The script asks for it in Step 3. GitHub links commits to you through it. Never inferred |
+| Snowflake private key | `aws_test_compass_snowflake_key.pem` | **Windows**: `%USERPROFILE%\wsl-transfer`, put there in Step 2 | Copied into `~/.ssh` by the script in Step 3; delete the Windows copy afterward |
+| Ursa Studio REST API token | A long string | **You**: have it ready before setup | Pasted at the script's prompt in Step 3; written to `~/.config/forge-gateway/config.json` |
 | AWS IAM user for New-Forge | Access key ID `AKIA…` (20 characters) and secret (40 characters) | **Web**: AWS IAM console, created by IT and added to `ursa-forge-group` | IT gives you the two keys; you paste them in Step 3 |
 
 ### This guide
@@ -590,6 +667,7 @@ Run in PowerShell, not as Administrator.
 | Value | Example / default | Where | Notes |
 |---|---|---|---|
 | VS Code key passphrase | Empty: press Enter twice | **Windows**: `ssh-keygen` prompt in PowerShell | Creates `%USERPROFILE%\.ssh\wsl-vscode` and `wsl-vscode.pub` |
+| Transfer folder | `%USERPROFILE%\wsl-transfer` | **Windows**: `New-Item` in PowerShell | For files you move into WSL, such as the Snowflake key |
 | VS Code public key | `ssh-ed25519 AAAA… yourwindowsname-vscode` | **Windows**: printed by `Get-Content` in PowerShell | You paste it into the WSL script in Step 3 |
 
 ### Step 3: the WSL script
@@ -609,7 +687,7 @@ Run in the Ubuntu terminal as your normal user.
 | Press Enter to retest GitHub | n/a | **WSL**: script prompt | Repeats until GitHub accepts the key |
 | VS Code public key | The `ssh-ed25519` line from Step 2 | **WSL**: script prompt | Added to `~/.ssh/authorized_keys`. Leave blank to skip; add it later with `--only 9` |
 | AWS access key ID | `AKIA` plus 16 characters | **WSL**: script prompt | Leave blank to skip. Saved in `~/.aws/credentials` under `[default]` |
-| AWS secret access key | 40 characters | **WSL**: script prompt, hidden | The script shows only its length and last 4 characters |
+| AWS secret access key | 40 characters | **WSL**: script prompt | Shows on screen as you paste; the script then confirms its length and last 4 characters |
 | `NODE_MAJOR`, `SQLMESH_VERSION`, `DUCKDB_VERSION` | `26`, `0.235.4`, `1.5.6` | **WSL**: settings block at the top of `setup-wsl.sh` | Change only by editing the file |
 | Allowed domains | `.anthropic.com`, `.claude.ai`, `.claude.com`, `cdn.playwright.dev`, `playwright.download.prss.microsoft.com` | **WSL**: `/etc/squid/allowed-domains.txt` | Used only with `SQUID_MODE=allowlist`. The script creates the file once and never overwrites it |
 

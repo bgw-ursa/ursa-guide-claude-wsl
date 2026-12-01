@@ -49,11 +49,18 @@ REPOS=(
 )
 # The repository shells start in, and the one Step 10 runs npm install and creates the Python environment in.
 PRIMARY_REPO="new-forge"
+# The repository whose forge gateway Step 10 configures, in ~/.config/forge-gateway/config.json.
+GATEWAY_REPO="new-forge-helpers"
+# The Snowflake private key's file name, in your Windows transfer folder (%USERPROFILE%\wsl-transfer)
+# and in ~/.ssh. new-forge-helpers' config.example.json uses aws_test_private_key.pem; either name
+# works, because the config's privateKeyPath is set to wherever the key is.
+GATEWAY_KEY_NAME="aws_test_compass_snowflake_key.pem"
 
 U="$USER"
 H="$HOME"
 GIT_DIR="$H/git"
 PRIMARY_DIR="$GIT_DIR/$PRIMARY_REPO"
+GATEWAY_DIR="$GIT_DIR/$GATEWAY_REPO"
 CLAUDE_HOME="/home/claude"
 
 say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
@@ -122,7 +129,7 @@ step_packages() {
 say "Installing packages"
 sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-  git curl iptables squid iptables-persistent bubblewrap socat \
+  git curl openssl iptables squid iptables-persistent bubblewrap socat \
   openssh-server python3-pip python3-venv acl
 
 }
@@ -528,6 +535,9 @@ if [ -d "$H/.nvm" ]; then
   note "your shell uses nvm's Node.js instead of /usr/bin/node. See the guide's Step 10 to remove it."
 fi
 (cd "$PRIMARY_DIR" && PATH="/usr/bin:$PATH" npm install)   # /usr/bin first, so an old nvm Node.js is not used
+# new-forge-helpers' own packages, which the forge gateway needs (for example @aws-sdk/client-s3).
+# Run as you; claude can't write to new-forge-helpers, so nothing it changed runs here.
+[ -f "$GATEWAY_DIR/package.json" ] && (cd "$GATEWAY_DIR" && PATH="/usr/bin:$PATH" npm install)
 
 # Playwright's headless Chromium, for the Compass app screenshots claude takes.
 # The system libraries are installed as root by a clean copy of Playwright from
@@ -573,7 +583,7 @@ if [ ! -f "$H/.aws/credentials" ]; then
   done
   if [ -n "$AWS_ID" ]; then
     while true; do
-      read -rsp "    Paste the AWS secret access key (hidden): " AWS_SECRET; echo
+      read -erp "    Paste the AWS secret access key: " AWS_SECRET
       AWS_SECRET=$(printf '%s' "$AWS_SECRET" | tr -d '[:space:]')
       [ "${#AWS_SECRET}" -eq 40 ] && break
       note "The secret should be 40 characters; got ${#AWS_SECRET}. Try again."
@@ -584,6 +594,130 @@ if [ ! -f "$H/.aws/credentials" ]; then
   fi
 fi
 [ -f "$H/.aws/credentials" ] && chmod 600 "$H/.aws/credentials"
+
+# Forge gateway config for new-forge-helpers. The gateway runs as you and holds
+# the Snowflake private key and the Ursa Studio token. claude reaches Snowflake
+# and Ursa Studio only through the gateway (ioRoot), so it must never be able to
+# read either secret. Your home is 751, which lets claude open any world-readable
+# file in it by name, so the folder is 700 and both files are 600. The secrets
+# are asked for, never guessed; values already filled in are kept, so re-runs
+# don't ask again. The token reaches Python through the environment, not the
+# command line, because other users (claude) can read command lines in ps.
+FG_DIR="$H/.config/forge-gateway"
+FG_CONFIG="$FG_DIR/config.json"
+FG_TOKEN_PLACEHOLDER="do-not-commit-me"
+mkdir -p "$FG_DIR" && chmod 700 "$FG_DIR"
+if [ ! -f "$FG_CONFIG" ] && [ -f "$GATEWAY_DIR/config.example.json" ]; then
+  ( umask 077; cp "$GATEWAY_DIR/config.example.json" "$FG_CONFIG" )
+  note "Created $FG_CONFIG from $GATEWAY_REPO's config.example.json."
+fi
+if [ ! -f "$FG_CONFIG" ]; then
+  note "No $FG_CONFIG and no config.example.json in $GATEWAY_DIR; skipping the forge gateway config."
+else
+  chmod 600 "$FG_CONFIG"
+  python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$FG_CONFIG" 2>/dev/null ||
+    { echo "$FG_CONFIG isn't valid JSON. Fix or delete it, then run: bash $0 --only 10" >&2; exit 1; }
+  fg_get() {
+    python3 -I -c 'import json,sys
+c = json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("."):
+    c = c.get(k, "") if isinstance(c, dict) else ""
+print(c)' "$FG_CONFIG" "$1"
+  }
+
+  # The Snowflake private key is copied in as a file, not pasted: pasting a multi-line
+  # key into the terminal proved unreliable. You put it in your Windows transfer folder,
+  # %USERPROFILE%\wsl-transfer. Before Step 8's restart, the script copies it from there
+  # itself (scp can't work yet: the Windows "wsl" SSH host entry comes later, in Quick
+  # Setup Step 5). After the restart, WSL can't see the Windows drives, so you copy it
+  # into ~/.ssh with scp. It goes where the config points, or into ~/.ssh (700) under
+  # GATEWAY_KEY_NAME while the config still has the example's placeholder path.
+  FG_KEY=$(fg_get snowflake.privateKeyPath)
+  [[ -z "$FG_KEY" || "$FG_KEY" == /the/path/to/* ]] && FG_KEY="$H/.ssh/$GATEWAY_KEY_NAME"
+  mkdir -p "$(dirname "$FG_KEY")"
+  WIN_TRANSFER=""
+  if [ -x /mnt/c/Windows/System32/cmd.exe ]; then
+    win_profile=$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r' || true)
+    [ -n "$win_profile" ] && WIN_TRANSFER="$(wslpath "$win_profile" 2>/dev/null || true)/wsl-transfer"
+    [ "$WIN_TRANSFER" = /wsl-transfer ] && WIN_TRANSFER=""
+  fi
+  # A key copied from Windows can arrive world-readable, with Windows line endings or a
+  # byte-order mark. Fix all three, then check it really is a key without a passphrase
+  # (the config has no passphrase field).
+  key_tidy() { [ -f "$FG_KEY" ] && chmod 600 "$FG_KEY" && sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' "$FG_KEY" && chmod 600 "$FG_KEY"; }
+  key_ok() { [ -f "$FG_KEY" ] && openssl pkey -in "$FG_KEY" -noout -passin pass: >/dev/null 2>&1; }
+  key_tidy || true
+  until key_ok; do
+    if [ -n "$WIN_TRANSFER" ] && [ -f "$WIN_TRANSFER/$GATEWAY_KEY_NAME" ]; then
+      ( umask 077; cp "$WIN_TRANSFER/$GATEWAY_KEY_NAME" "$FG_KEY.tmp" ) && mv "$FG_KEY.tmp" "$FG_KEY"
+      key_tidy || true
+      if key_ok; then
+        note "Copied the Snowflake key from %USERPROFILE%\\wsl-transfer to $FG_KEY."
+        note "Delete the Windows copy now. In PowerShell:"
+        note "  Remove-Item \"\$env:USERPROFILE\\wsl-transfer\\$GATEWAY_KEY_NAME\""
+        break
+      fi
+      rm -f "$FG_KEY"   # don't leave an unusable copy where the gateway would look
+      note "$GATEWAY_KEY_NAME in %USERPROFILE%\\wsl-transfer isn't a private key without a passphrase."
+    elif [ -f "$FG_KEY" ]; then
+      note "$FG_KEY isn't a private key without a passphrase."
+    fi
+    note "The forge gateway needs the Snowflake private key at $FG_KEY."
+    if [ -n "$WIN_TRANSFER" ]; then
+      note "Put $GATEWAY_KEY_NAME in your Windows folder %USERPROFILE%\\wsl-transfer."
+      note "To create that folder, in PowerShell:"
+      note "  New-Item -ItemType Directory -Force \"\$env:USERPROFILE\\wsl-transfer\""
+    else
+      note "WSL can't see the Windows drives anymore, so copy it in. In PowerShell:"
+      note "  scp \"\$env:USERPROFILE\\wsl-transfer\\$GATEWAY_KEY_NAME\" wsl:$FG_KEY"
+    fi
+    read -erp "    Press Enter to check again, or type s and Enter to skip: " ans || ans=s
+    if [ "$ans" = s ]; then note "Skipped. Add it later with: bash $0 --only 10"; break; fi
+    key_tidy || true
+  done
+
+  FG_TOKEN=""
+  FG_TOKEN_NOW=$(fg_get ursaStudio.ursaRestApiToken)
+  if [ -z "$FG_TOKEN_NOW" ] || [ "$FG_TOKEN_NOW" = "$FG_TOKEN_PLACEHOLDER" ]; then
+    while true; do
+      read -erp "    Paste the Ursa Studio REST API token (Enter to skip): " FG_TOKEN || FG_TOKEN=""
+      FG_TOKEN=$(printf '%s' "$FG_TOKEN" | tr -d '[:space:]')
+      if [ -z "$FG_TOKEN" ]; then note "Skipped. Add it later with: bash $0 --only 10"; break; fi
+      [ "$FG_TOKEN" != "$FG_TOKEN_PLACEHOLDER" ] && break
+      note "That's the placeholder from config.example.json, not a token. Try again."
+    done
+    [ -n "$FG_TOKEN" ] && note "Token received: ${#FG_TOKEN} characters, ending in ...${FG_TOKEN: -4}"
+  fi
+
+  # Fill in the placeholders. Python's json module handles quoting, so a token
+  # with quotes or backslashes can't break the file, and the write is atomic.
+  FG_KEY_OK=0; key_ok && FG_KEY_OK=1
+  FG_CONFIG="$FG_CONFIG" FG_NEW_FORGE="$PRIMARY_DIR" FG_KEY="$FG_KEY" FG_KEY_OK="$FG_KEY_OK" FG_TOKEN="$FG_TOKEN" python3 -I - <<'PY'
+import json, os, tempfile
+path = os.environ["FG_CONFIG"]
+with open(path) as f:
+    cfg = json.load(f)
+changed = []
+if cfg.get("newForgeRoot", "").startswith("/the/path/to/"):
+    cfg["newForgeRoot"] = os.environ["FG_NEW_FORGE"]
+    changed.append("newForgeRoot")
+sf = cfg.setdefault("snowflake", {})
+if sf.get("privateKeyPath", "").startswith("/the/path/to/") and os.environ["FG_KEY_OK"] == "1":
+    sf["privateKeyPath"] = os.environ["FG_KEY"]
+    changed.append("snowflake.privateKeyPath")
+if os.environ.get("FG_TOKEN"):
+    cfg.setdefault("ursaStudio", {})["ursaRestApiToken"] = os.environ["FG_TOKEN"]
+    changed.append("ursaStudio.ursaRestApiToken")
+if changed:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config.json.")
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+print("    Forge gateway config: " + ("updated " + ", ".join(changed) if changed else "nothing to update"))
+PY
+  unset FG_TOKEN FG_TOKEN_NOW
+fi
 
 }
 
@@ -655,3 +789,4 @@ grep -qE '^(ssh-|ecdsa-)' "$H/.ssh/authorized_keys" 2>/dev/null ||
 note "4. Type 'wsl' in PowerShell (opens as claude), run 'claude', sign in, then run /sandbox."
 note "5. Check Claude Desktop."
 note "Details for 1-5: Steps 4-7 of quick-setup.html."
+say "Step 8 is done. Restart WSL now (1 above, Quick Setup Step 4), or WSL keeps opening as you."
