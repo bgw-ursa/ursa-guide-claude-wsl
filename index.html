@@ -355,9 +355,31 @@ git clone git@github.com:{{GITHUB_USER}}/ursa-studio.git
 git clone git@github.com:ursahealth/new-forge-helpers.git
 ```
 
-### Set the Git identity for {{REPO}}
+### Add the upstream remotes
 
-Write your name and email into `{{REPO}}`'s own `.git/config`. That identity applies to everyone who commits in this checkout, so commits by `claude` carry your name too, and Claude Code adds a `Co-Authored-By: Claude` line to mark its commits. Once merged, each person's Claude commits stay distinguishable. Your global Git config isn't changed.
+Your forks are `origin`. Add each original `ursahealth` repository as a second remote, `upstream`, so you can bring in the latest changes. Pushing to it is disabled, so a push can only go to your fork:
+
+```bash title="WSL — your normal user"
+git -C ~/git/{{REPO}} remote add upstream git@github.com:ursahealth/{{REPO}}.git
+git -C ~/git/{{REPO}} remote set-url --push upstream DISABLED
+git -C ~/git/ursa-studio remote add upstream git@github.com:ursahealth/ursa-studio.git
+git -C ~/git/ursa-studio remote set-url --push upstream DISABLED
+```
+
+Check them. Each repository should list `origin` for your fork, and `upstream` fetching from `ursahealth` with `DISABLED` as its push URL:
+
+```bash title="WSL — your normal user"
+git -C ~/git/{{REPO}} remote -v; git -C ~/git/ursa-studio remote -v
+```
+
+new-forge-helpers needs no `upstream`: you cloned it from `ursahealth` directly, so its `origin` already is the original. **Day-to-day use** shows how to update from `upstream`.
+
+### Set your Git identity
+
+Write your name and email in two places:
+
+- **Your global Git config** (`~/.gitconfig`), for your own commits in every repository, including ursa-studio and new-forge-helpers. `claude` has its own, separate global config, so this doesn't give it an identity.
+- **`{{REPO}}`'s own `.git/config`.** That identity applies to everyone who commits in this checkout, so commits by `claude` carry your name too, and Claude Code adds a `Co-Authored-By: Claude` line to mark its commits. Once merged, each person's Claude commits stay distinguishable.
 
 - **Name:** your name, as you want it on commits.
 - **Email:** the one on your GitHub account, so GitHub links the commits to you.
@@ -368,8 +390,11 @@ Use the values from the **Prerequisites** in the Overview. Don't guess them from
 {
   read -rp "Your name for git commits: " GIT_NAME
   read -rp "Your email for git commits (the one on your GitHub account): " GIT_EMAIL
+  git config --global user.name "$GIT_NAME"
+  git config --global user.email "$GIT_EMAIL"
   git -C ~/git/{{REPO}} config --local user.name "$GIT_NAME"
   git -C ~/git/{{REPO}} config --local user.email "$GIT_EMAIL"
+  git config --global --get-regexp '^user\.'
   git -C ~/git/{{REPO}} config --local --get-regexp '^user\.'
 }
 ```
@@ -1343,6 +1368,28 @@ Reload your shell, then launch with `cc`:
 ```bash title="WSL"
 source ~/.bashrc
 cc
+```
+
+### Get the latest from ursahealth
+
+Update your local `main` from `upstream`, then update your fork so `origin` matches. No GitHub CLI is needed. If a repository's default branch isn't `main`, check its name with `git remote show upstream | grep 'HEAD branch'`.
+
+```bash title="WSL — your normal user"
+cd ~/git/{{REPO}} && git switch main && git fetch upstream && git merge --ff-only upstream/main && git push origin main
+```
+
+```bash title="WSL — your normal user"
+cd ~/git/ursa-studio && git switch main && git fetch upstream && git merge --ff-only upstream/main && git push origin main
+```
+
+`--ff-only` only moves `main` forward when it has no commits of its own. If it stops with "Not possible to fast-forward", your `main` has diverged from `upstream`; look before merging. `git log --oneline main..upstream/main` shows what `upstream` has that you don't, and `git log --oneline upstream/main..main` the reverse.
+
+For new-forge-helpers, a plain `git pull` is enough, since its `origin` is `ursahealth`.
+
+To bring the latest into a feature branch, update `main` first, then:
+
+```bash title="WSL — your normal user"
+git merge main
 ```
 
 ### Copy files between Windows and WSL

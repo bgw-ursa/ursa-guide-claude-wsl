@@ -213,14 +213,59 @@ if [ ${#MISSING[@]} -gt 0 ]; then
   done
 fi
 
-# Git identity for the read-and-write repositories, written to each one's own
-# .git/config. It applies to everyone who commits in that checkout, so claude's
-# commits carry your name and email too, and Claude Code adds its
-# "Co-Authored-By: Claude" trailer to mark them. That keeps each person's Claude
-# commits distinguishable once merged. Your global git config isn't changed.
-# The values are asked for, never guessed (for example a name from an email
-# address). A repository that already has both keeps them, so re-runs don't ask.
+# An "upstream" remote for every forked repository, pointing at the original in
+# UPSTREAM_ORG, so you can bring in the latest with
+#   git fetch upstream && git merge --ff-only upstream/main
+# Pushing to it is disabled, so a push can only go to your fork (origin).
+# An existing upstream keeps its URL; only its push is disabled.
+for entry in "${REPOS[@]}"; do
+  IFS='|' read -r name source access <<<"$entry"
+  repo_dir="$GIT_DIR/$name"
+  [ "$source" = fork ] && [ -d "$repo_dir/.git" ] || continue
+  up="git@github.com:$UPSTREAM_ORG/$name.git"
+  git -C "$repo_dir" remote get-url upstream >/dev/null 2>&1 || git -C "$repo_dir" remote add upstream "$up"
+  git -C "$repo_dir" remote set-url --push upstream DISABLED
+  note "$name: upstream is $(git -C "$repo_dir" remote get-url upstream) (fetch only)"
+done
+
+# Git identity, in two places:
+# - Your global git config (~/.gitconfig), for your own commits in every repository,
+#   including ursa-studio and new-forge-helpers, which claude can't write to.
+#   claude has its own, separate global config, so this doesn't give it an identity.
+# - Each read-and-write repository's own .git/config. That applies to everyone who
+#   commits in that checkout, so claude's commits there carry your name and email
+#   too, and Claude Code adds its "Co-Authored-By: Claude" trailer to mark them.
+#   That keeps each person's Claude commits distinguishable once merged.
+# The values come from your global config if it already has both; otherwise they're
+# asked for, never guessed (for example a name from an email address). Values
+# already set are kept, so re-runs don't ask.
 GIT_NAME=""; GIT_EMAIL=""
+ask_identity() {
+  [ -n "$GIT_NAME" ] && return 0
+  GIT_NAME=$(git config --global user.name 2>/dev/null || true)
+  GIT_EMAIL=$(git config --global user.email 2>/dev/null || true)
+  [ -n "$GIT_NAME" ] && [ -n "$GIT_EMAIL" ] && return 0
+  GIT_NAME=""; GIT_EMAIL=""
+  note "Your git name and email, for your commits and for claude's commits in the read-and-write repositories."
+  until [ -n "${GIT_NAME// /}" ]; do
+    read -erp "    Your name for git commits (for example: Jane Smith): " GIT_NAME
+  done
+  until [[ "$GIT_EMAIL" == ?*@?*.?* ]]; do
+    [ -n "$GIT_EMAIL" ] && note "'$GIT_EMAIL' doesn't look like an email address."
+    read -erp "    Your email for git commits (the one on your GitHub account): " GIT_EMAIL
+    GIT_EMAIL=$(printf '%s' "$GIT_EMAIL" | tr -d '[:space:]')
+  done
+}
+g_name=$(git config --global user.name 2>/dev/null || true)
+g_email=$(git config --global user.email 2>/dev/null || true)
+if [ -n "$g_name" ] && [ -n "$g_email" ]; then
+  note "Your global git identity is already $g_name <$g_email>"
+else
+  ask_identity
+  git config --global user.name "$GIT_NAME"
+  git config --global user.email "$GIT_EMAIL"
+  note "Your global git identity: $GIT_NAME <$GIT_EMAIL> (your commits in every repository)"
+fi
 for entry in "${REPOS[@]}"; do
   IFS='|' read -r name source access <<<"$entry"
   repo_dir="$GIT_DIR/$name"
@@ -231,17 +276,7 @@ for entry in "${REPOS[@]}"; do
     note "$name: commits are already authored as $cur_name <$cur_email>"
     continue
   fi
-  if [ -z "$GIT_NAME" ]; then
-    note "Your git name and email, for commits in the read-and-write repositories."
-    until [ -n "${GIT_NAME// /}" ]; do
-      read -erp "    Your name for git commits (for example: Jane Smith): " GIT_NAME
-    done
-    until [[ "$GIT_EMAIL" == ?*@?*.?* ]]; do
-      [ -n "$GIT_EMAIL" ] && note "'$GIT_EMAIL' doesn't look like an email address."
-      read -erp "    Your email for git commits (the one on your GitHub account): " GIT_EMAIL
-      GIT_EMAIL=$(printf '%s' "$GIT_EMAIL" | tr -d '[:space:]')
-    done
-  fi
+  ask_identity
   git -C "$repo_dir" config --local user.name "$GIT_NAME"
   git -C "$repo_dir" config --local user.email "$GIT_EMAIL"
   note "$name: commits are authored as $GIT_NAME <$GIT_EMAIL>"

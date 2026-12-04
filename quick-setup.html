@@ -331,7 +331,7 @@ The script stops six times for your input:
    2. Fork [ursahealth/{{REPO}}](https://github.com/ursahealth/{{REPO}}) and [ursahealth/ursa-studio](https://github.com/ursahealth/ursa-studio) into `{{GITHUB_USER}}` if you haven't already.
 
    Then press **Enter**. The script tests the connection again, then clones the three repositories. If a fork is missing, or your account can't read [ursahealth/new-forge-helpers](https://github.com/ursahealth/new-forge-helpers), it says which one and waits for **Enter** again.
-3. **Git name and email,** for commits in `{{REPO}}`. Type them exactly as gathered in Appendix A. On a re-run, the script keeps the values already set and doesn't ask. The script writes them into `{{REPO}}`'s own `.git/config`, so commits by `claude` carry your name too, and Claude Code marks them with a `Co-Authored-By: Claude` line.
+3. **Git name and email.** Type them exactly as gathered in Appendix A. The script writes them in two places: your global Git config, for your own commits in every repository, and `{{REPO}}`'s own `.git/config`, so commits by `claude` carry your name too, and Claude Code marks them with a `Co-Authored-By: Claude` line. On a re-run, the script keeps the values already set and doesn't ask.
 4. **VS Code key:** paste the `ssh-ed25519` line from Step 2. The script adds it to your `~/.ssh/authorized_keys`. Leave it blank to skip; the script then tells you how to add it later.
 5. **AWS keys:** paste the access key ID, then the secret access key. Both show on screen as you paste, so you can check them. Afterward the script confirms the secret's length and last 4 characters. If either value has the wrong format, it asks again. Leave the key ID blank to skip AWS for now.
 6. **Forge gateway secrets,** for new-forge-helpers:
@@ -346,7 +346,7 @@ Everything else runs on its own. When it's done, the script prints the remaining
 
 | Full guide step | What the script does |
 |---|---|
-| 2 | Creates a GitHub SSH key with no passphrase, clones the three repositories into `~/git`, and sets your Git name and email in `{{REPO}}` |
+| 2 | Creates a GitHub SSH key with no passphrase, clones the three repositories into `~/git`, adds an `upstream` remote (fetch only) for each fork, and sets your Git name and email globally and in `{{REPO}}` |
 | 3 | Creates the `agentic` group and the `claude` user |
 | 4 | Gives `claude` its access to each repository, closes the rest of `~/git` to it, and mounts `{{REPO}}` and `ursa-studio` (read-only) under `/home/claude/git` |
 | 5 | Installs Claude Code for `claude`, and makes `claude`'s shells start in `{{REPO}}` |
@@ -593,7 +593,7 @@ title: Optional extras
 
 The script leaves out these manual extras. They're in the [full guide](index.html):
 
-- **Day-to-day use:** a `cc` shortcut that starts Claude Code as `claude` from your normal account.
+- **Day-to-day use:** a `cc` shortcut that starts Claude Code as `claude` from your normal account, and getting the latest from `ursahealth` through each fork's `upstream` remote.
 - **Notes and gotchas.**
 - **Snowflake Cortex Code (CoCo):** Appendix A of the full guide.
 - **Claude product names:** Appendix B of the full guide.
